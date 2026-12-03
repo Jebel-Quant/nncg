@@ -121,6 +121,15 @@ typechecker = "both"
 # what the rest of the fleet pins. Same code at the same tag, resolved without a clone.
 pytest-rhiza = "pytest-rhiza==0.6.0"
 
+# matplotlib is PSF-style licensed, but its wheel's License metadata is the whole bundled
+# LICENSE text, which includes FreeType's dual "FTL OR GPL-2.0-or-later" notice.
+# `--fail-on=GPL;LGPL;AGPL --partial-match` matches those substrings and fails the
+# `license` gate. That is no copyleft obligation -- FreeType can be taken under the
+# FTL -- so this is a false positive: exempt matplotlib by name rather than loosening
+# the fail-on list.
+# rhiza-task still appends `docutils` itself because marimo is in the task registry.
+license-ignore-packages = ["matplotlib"]
+
 # Not set, on purpose:
 #   source-folder      -- the default `src` is already this repo's layout, and the
 #       retired `.rhiza/.env` pinned it to that same value.
