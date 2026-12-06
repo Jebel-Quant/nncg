@@ -5,6 +5,14 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com),
 and entries are generated from [Conventional Commits](https://www.conventionalcommits.org).
 
+## [0.6.1] - 2026-12-06
+
+### Bug Fixes
+- Solve_eq no longer stalls on the rank guard or cycles without a cap (#143)
+
+### Dependencies
+- *(deps)* Lock cvx-linalg 1.1.4 (#142)
+
 ## [0.6.0] - 2026-12-06
 
 ### Bug Fixes
