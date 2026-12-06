@@ -224,15 +224,15 @@ wheels = [
 
 [[package]]
 name = "cvx-linalg"
-version = "1.1.3"
+version = "1.1.4"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "numpy", version = "2.4.6", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12'" },
     { name = "numpy", version = "2.5.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/5b/bf/a2d32e50767c72c39fd108a9487ee36ea1bf8c50b40feb61b029831dda0c/cvx_linalg-1.1.3.tar.gz", hash = "sha256:f85e92894942e8f143e8eb8c930979d5b6d7bd165155919583f319c97d24a7aa", size = 43877, upload-time = "2026-11-04T07:04:38.623Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/18/a1/563ac31a8a114b6a7b65b28e6b24180dfe366e14565c3df36e0bbf5c80dd/cvx_linalg-1.1.4.tar.gz", hash = "sha256:574bd5950e290e065965e37e35b41070a127be122f3d43df2366503e921f4a92", size = 44291, upload-time = "2026-12-06T09:27:02.294Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/aa/a9/19e078040aaf1ef10d5007b032c1392dffb167d3f1b54b4324c327e9ebdf/cvx_linalg-1.1.3-py3-none-any.whl", hash = "sha256:f76067ab49ea5ff12087f0011cbc44106a1e7d0a6c6e4e9d3617e4f5ee89ec9d", size = 57277, upload-time = "2026-11-04T07:04:37.309Z" },
+    { url = "https://files.pythonhosted.org/packages/30/89/46ed066f0afd8ce02716bd4953799ebd70e2dadea57357e0ae660a7e991e/cvx_linalg-1.1.4-py3-none-any.whl", hash = "sha256:4d93a32c71c0e4079ae3634ed3d3412d02a8983f119450984d3dbd32e16fe65a", size = 57418, upload-time = "2026-12-06T09:27:01.262Z" },
 ]
 
 [[package]]
