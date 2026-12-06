@@ -5,6 +5,46 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com),
 and entries are generated from [Conventional Commits](https://www.conventionalcommits.org).
 
+## [0.6.0] - 2026-12-06
+
+### Bug Fixes
+- Validate solve_eq shapes and refuse to certify an infeasible solve (#109) (#111)
+- *(deps)* Bump locked packages with known advisories (#134)
+- Exempt matplotlib from license compliance scan (#138)
+- Converged checks the natural residual; rank guard in solve_eq (#140)
+
+### Documentation
+- Cite the Zenodo archive by its concept DOI (#102)
+- Write README examples as pycon doctests (#116)
+
+### Maintenance
+- Chore(deps-dev)(deps-dev): bump marimo in the python-dependencies group (#100)
+- Update rhiza to v1.7.1 (#103)
+- Update rhiza to v1.7.2 (#104)
+- Update rhiza to v1.8.0 (#106)
+- Derive the version from the git tag (#107)
+- Chore(deps-dev)(deps-dev): bump the python-dependencies group with 2 updates (#108)
+- Return a named _DriveOutcome from _drive (#112) (#113)
+- Chore(deps-dev)(deps-dev): bump marimo in the python-dependencies group (#114)
+- Update rhiza to v1.9.0 (#115)
+- Run the README pycon examples as one doctest session (#117) (#119)
+- Chore(deps)(deps): bump the python-dependencies group with 2 updates (#120)
+- Chore(deps)(deps): bump the github-actions group across 1 directory with 9 updates (#122)
+- Chore(deps)(deps): bump the github-actions group with 9 updates (#123)
+- Chore(deps-dev)(deps-dev): bump marimo (#124)
+- Chore(deps-dev)(deps-dev): bump pytest (#125)
+- Chore(deps)(deps): bump cvx-linalg (#126)
+- Chore(deps)(deps): bump the github-actions group with 8 updates (#127)
+- Update rhiza to v1.13.0 (#129)
+- Chore(deps)(deps): bump the github-actions group across 1 directory with 5 updates (#130)
+- Update rhiza to v1.14.0 (#131)
+- Update rhiza to v1.14.1 (#132)
+- Update rhiza to v1.14.2 (#133)
+- Exclude the Zenodo badge image from the weekly link check (#135)
+- Update rhiza to v1.14.3 (#136)
+- Update rhiza to v1.15.0 (#137)
+- Update rhiza to v1.15.1 (#139)
+
 ## [0.5.1] - 2026-08-25
 
 ### New Features
