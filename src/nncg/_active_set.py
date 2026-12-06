@@ -42,7 +42,7 @@ class _DriveOutcome(NamedTuple):
         inner: Total inner iterations across all subproblem solves.
         fallback: Number of least-index Bland fallback pivots fired.
         converged: Whether the violator tests passed before the outer cap (and
-            before the rank guard rejected every pivot).
+            before the rank guard rejected every pivot, or a state repeated).
         free: Final free mask.
         lam: Equality multipliers from the last subproblem (None if bound-only).
         traj: Visited free-set trajectory when tracked, else None.
@@ -112,6 +112,38 @@ def _single_pivot(
     return False
 
 
+def _swap_pivot(
+    free: NDArray[np.bool_],
+    prim: NDArray[np.int_],
+    s: Vector,
+    admissible: Admissible,
+) -> bool:
+    """Drop a primal violator and add a bound index in one step, keeping the guard.
+
+    The last resort when the guard rejects every single toggle: in the equality
+    loop that means every violator is a primal drop that would leave ``B_F``
+    rank deficient. For the least-index primal violator ``i`` whose partner
+    exists, ``i`` is dropped and the bound index ``j`` with the smallest reduced
+    gradient ``s_j`` (least index on ties) among those that restore the guard is
+    added in its place.
+
+    Returns:
+        True when a swap was applied, False when no pair keeps the free set
+        admissible (``free`` is then left unchanged).
+    """
+    for i in np.sort(prim):
+        free[i] = False
+        bound = np.flatnonzero(~free)
+        bound = bound[bound != i]
+        for j in bound[np.lexsort((bound, s[bound]))]:
+            free[j] = True
+            if admissible(free):
+                return True
+            free[j] = False
+        free[i] = True
+    return False
+
+
 def _pivot(
     free: NDArray[np.bool_],
     prim: NDArray[np.int_],
@@ -121,6 +153,7 @@ def _pivot(
     patience: int,
     p_max: int,
     admissible: Admissible | None = None,
+    s: Vector | None = None,
 ) -> tuple[int, int, int, bool]:
     """Apply one working-set pivot, mutating ``free`` in place.
 
@@ -135,12 +168,14 @@ def _pivot(
     the pivot stays admissible after it. A batch exchange that would break the
     guard is rejected in favour of a single pivot, and the single pivot skips
     violators whose toggle would break it. A free set that is inadmissible to
-    begin with (``B`` itself rank deficient, or a warm start) is not guarded.
+    begin with (a warm start) is not guarded. When the guard rejects every single
+    toggle and ``s`` is given, :func:`_swap_pivot` pairs a primal drop with an
+    add that keeps the free set admissible.
 
     Returns the updated ``(n_bar, patience, fallback_increment, stuck)``. The
-    increment is 1 when a single pivot fired (the Bland fallback, or a batch
-    exchange rejected by the guard) and 0 on the batch fast path; ``stuck`` is
-    True when the guard rejected every candidate and ``free`` is unchanged.
+    increment is 1 when a single pivot or a swap fired (the Bland fallback, or a
+    batch exchange rejected by the guard) and 0 on the batch fast path; ``stuck``
+    is True when the guard rejected every candidate and ``free`` is unchanged.
     """
     guard = admissible if admissible is not None and admissible(free) else None
     n_viol = viol.size
@@ -159,6 +194,8 @@ def _pivot(
     # anti-cycling fallback, or a batch exchange the guard rejected: a single
     # least-index pivot among the admissible ones
     if _single_pivot(free, viol, guard):
+        return n_bar, patience, 1, False
+    if guard is not None and s is not None and _swap_pivot(free, prim, s, guard):
         return n_bar, patience, 1, False
     return n_bar, patience, 0, True
 
@@ -252,7 +289,14 @@ def _drive(
         warm: Optional ``(free_mask, x_prev)`` pair from a previous solve.
         admissible: Optional guard on the free mask, passed to :func:`_pivot`
             (the equality loop's rank safeguard). When it rejects every
-            candidate pivot the loop stops with ``converged=False``.
+            candidate pivot and swap the loop stops with ``converged=False``.
+
+    The loop also stops with ``converged=False`` when it revisits a state
+    ``(free, n_bar, patience)``: the next pivot is a function of that state (up
+    to the inner solver's warm start), so it would repeat the same steps
+    forever. Without the guard this cannot happen with exact inner solves (the
+    least-index rule terminates finitely); with it, it can, since no
+    termination theorem covers the equality-augmented loop.
 
     Returns:
         A :class:`_DriveOutcome` with the final iterate, counters, free set and
@@ -265,8 +309,14 @@ def _drive(
     n_bar, patience = n + 1, p_max
     outer = inner_total = fallback = 0
     converged = True
+    seen: set[tuple[bytes, int, int]] = set()
 
     while outer < cap:
+        state = (free.tobytes(), n_bar, patience)
+        if state in seen:
+            converged = False  # the pivot rule revisited a state: it would cycle
+            break
+        seen.add(state)
         x, lam, k_step = _solve_free_set(free, n, sub_solve, x_guess, traj)
         outer += 1
         inner_total += k_step
@@ -276,7 +326,7 @@ def _drive(
         prim, dual, viol = _violators(free, x, s, tol)
         if viol.size == 0:
             break  # violator tests pass; the caller checks the natural residual
-        n_bar, patience, fired, stuck = _pivot(free, prim, dual, viol, n_bar, patience, p_max, admissible)
+        n_bar, patience, fired, stuck = _pivot(free, prim, dual, viol, n_bar, patience, p_max, admissible, s)
         fallback += fired
         if stuck:
             converged = False  # the rank guard rejected every pivot

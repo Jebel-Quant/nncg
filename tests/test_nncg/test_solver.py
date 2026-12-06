@@ -23,6 +23,7 @@ from nncg import (
     NystromConfig,
     kkt_violation,
 )
+from nncg._active_set import _drive, _pivot
 from nncg.krylov import KrylovConfig
 from tests.problems import (
     make_adversarial,
@@ -31,6 +32,7 @@ from tests.problems import (
     make_problem,
     make_scaled_eq_problem,
     make_scaled_problem,
+    make_sparse_eq_problem,
 )
 
 
@@ -937,3 +939,110 @@ def test_eq_drop_leaving_fewer_free_columns_than_rows_is_rejected() -> None:
     )
     assert not res.converged
     assert res.free.all()
+
+
+def test_swap_pivot_when_every_single_toggle_is_rejected() -> None:
+    """With every single toggle rejected, the drop is paired with the cheapest admissible add.
+
+    The guard wants at least two free indices, so dropping the only violator
+    ``x_0`` from ``{0, 1}`` is rejected. The swap drops it and adds the bound
+    index with the smallest reduced gradient that the guard accepts: ``x_3``
+    (``s_3 = 0.5``) when allowed, otherwise ``x_2``.
+    """
+    s = np.array([0.0, 0.0, 1.0, 0.5])
+    one = np.array([0])
+    for admissible, expected in (
+        (lambda f: f.sum() >= 2, [False, True, False, True]),
+        (lambda f: f.sum() >= 2 and not f[3], [False, True, True, False]),
+    ):
+        free = np.array([True, True, False, False])
+        _, _, fired, stuck = _pivot(free, one, one[:0], one, 1, 0, 0, admissible, s)
+        assert not stuck
+        assert fired == 1
+        assert free.tolist() == expected
+
+
+def test_swap_pivot_without_admissible_partner_is_stuck() -> None:
+    """When no bound index restores the guard, the pivot reports stuck and leaves ``free`` alone."""
+    free = np.array([True, True, False, False])
+    one = np.array([0])
+    _, _, fired, stuck = _pivot(free, one, one[:0], one, 1, 0, 0, lambda f: bool(f[0] and f[1]), np.zeros(4))
+    assert stuck
+    assert fired == 0
+    assert free.tolist() == [True, True, False, False]
+
+
+def test_repeated_state_stops_the_loop_without_a_cap() -> None:
+    """A pivot rule that revisits a state stops unconverged instead of looping forever.
+
+    Every free value is negative and every bound gradient is negative, so the
+    single pivot toggles index 0 back and forth; the second visit of the same
+    ``(free, n_bar, patience)`` state ends the loop even with ``max_outer=None``.
+    """
+
+    def sub_solve(idx: np.ndarray, x0: np.ndarray | None) -> tuple[np.ndarray, None, int]:
+        return -np.ones(idx.size), None, 1
+
+    def reduced_gradient(x: np.ndarray, lam: np.ndarray | None) -> np.ndarray:
+        return -np.ones(x.size)
+
+    out = _drive(1e-9, 0, True, None, 2, sub_solve, reduced_gradient, None)
+    assert not out.converged
+    assert out.traj == [(0, 1), (), (0,)]
+
+
+@pytest.mark.parametrize("seed", [14, 30, 33, 37, 42])
+@pytest.mark.parametrize("inner", [Exact(), CG()])
+def test_eq_sparse_rows_converge_where_the_guard_used_to_stall(seed: int, inner: InnerSolver) -> None:
+    """Sparse ``B`` of full row rank: instances the 0.6.0 guard stopped on are now solved."""
+    a, b, b_eq, c_eq = make_sparse_eq_problem(seed)
+    assert np.linalg.matrix_rank(b_eq) == b_eq.shape[0]
+    res = ActiveSetSolver(inner=inner, config=ActiveSetConfig(tol=1e-9)).solve_eq(DenseOperator(a), b, b_eq, c_eq)
+    ref = ActiveSetSolver(inner=Exact(), config=ActiveSetConfig(tol=1e-12)).solve_eq(DenseOperator(a), b, b_eq, c_eq)
+    assert res.converged
+    assert ref.converged
+    assert np.max(np.abs(res.x - ref.x)) < 1e-7
+
+
+@pytest.mark.parametrize("seed", [174, 216])
+def test_eq_rank_deficient_b_is_reduced_to_independent_rows(seed: int) -> None:
+    """A consistent rank-deficient ``B`` is solved on independent rows, multipliers mapped back.
+
+    These instances used to cycle without end under the default ``max_outer=None``.
+    The returned ``lam`` has one entry per row of the original ``B`` and certifies
+    the KKT conditions with it: ``s = A x - b - B^T lam``.
+    """
+    a, b, b_eq, c_eq = make_sparse_eq_problem(seed)
+    assert np.linalg.matrix_rank(b_eq) < b_eq.shape[0]
+    res = ActiveSetSolver(inner=Exact(), config=ActiveSetConfig(tol=1e-9)).solve_eq(DenseOperator(a), b, b_eq, c_eq)
+    assert res.converged
+    assert res.lam is not None
+    assert res.lam.shape == (b_eq.shape[0],)
+    s = a @ res.x - b - b_eq.T @ res.lam
+    assert np.max(np.abs(np.minimum(res.x, s))) < 1e-8
+    assert np.max(np.abs(b_eq @ res.x - c_eq)) < 1e-8
+
+
+def test_eq_cycling_instance_terminates_without_a_cap() -> None:
+    """An instance whose swaps revisit a free set stops unconverged under ``max_outer=None``."""
+    a, b, b_eq, c_eq = make_sparse_eq_problem(50)
+    res = ActiveSetSolver(inner=Exact()).solve_eq(DenseOperator(a), b, b_eq, c_eq)
+    assert not res.converged
+    assert res.outer < 100
+
+
+def test_eq_rank_deficient_warm_start_recovers() -> None:
+    """A warm-start free set on which ``B_F`` is rank deficient falls back to least squares.
+
+    ``x_0`` alone spans the first row of ``B`` and starts bound, so the first
+    saddle solve has a singular Schur complement. The loop adds ``x_0`` back
+    and certifies the minimiser of the full-rank problem.
+    """
+    a = DenseOperator(2.0 * np.eye(4))
+    b_eq = np.array([[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 1.0, 1.0]])
+    c_eq = np.array([0.5, 1.0])
+    warm = (np.array([False, True, True, True]), np.zeros(4))
+    res = ActiveSetSolver(inner=Exact()).solve_eq(a, np.ones(4), b_eq, c_eq, warm=warm)
+    assert res.converged
+    assert res.free[0]
+    assert np.allclose(b_eq @ res.x, c_eq)
