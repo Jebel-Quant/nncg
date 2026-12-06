@@ -98,6 +98,26 @@ def _require_eq_shapes(b_eq: Matrix, c_eq: Vector, n: int) -> None:
         raise ValueError(msg)
 
 
+def _full_row_rank(b_f: Matrix, p: int) -> bool:
+    """Return whether the restricted equality matrix ``B_F`` has full row rank ``p``.
+
+    The rank safeguard of the equality-augmented loop: the Schur complement
+    ``S = B_F A_F^{-1} B_F^T`` is SPD exactly when this holds. Fewer free columns
+    than rows is rank deficient without a decomposition; otherwise the rank is
+    the SVD-based numerical rank of the ``p x |F|`` block.
+
+    Args:
+        b_f: The columns of ``B`` on the free set, shape ``(p, |F|)``.
+        p: Number of equality rows.
+
+    Returns:
+        True when ``rank(B_F) == p``.
+    """
+    if b_f.shape[1] < p:
+        return False
+    return int(np.linalg.matrix_rank(b_f)) == p
+
+
 def _eq_feasible(b_eq: Matrix, c_eq: Vector, x: Vector, tol: float) -> bool:
     """Return whether ``x`` satisfies ``B x = c`` to the relative tolerance ``tol``.
 

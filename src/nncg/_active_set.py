@@ -25,6 +25,9 @@ SubSolve = Callable[[NDArray[np.int_], "Vector | None"], "tuple[Vector, Vector |
 ReducedGradient = Callable[["Vector", "Vector | None"], "Vector"]
 """Reduced gradient of the subproblem: ``(x, lam) -> s``."""
 
+Admissible = Callable[[NDArray[np.bool_]], bool]
+"""Guard on a free mask, e.g. ``B_F`` has full row rank: ``free -> ok``."""
+
 
 class _DriveOutcome(NamedTuple):
     """Raw outcome of :func:`_drive`, field for field what :class:`nncg.solver.Result` carries.
@@ -38,10 +41,13 @@ class _DriveOutcome(NamedTuple):
         outer: Outer (active-set) steps taken.
         inner: Total inner iterations across all subproblem solves.
         fallback: Number of least-index Bland fallback pivots fired.
-        converged: Whether KKT was certified before the outer cap.
+        converged: Whether the violator tests passed before the outer cap (and
+            before the rank guard rejected every pivot).
         free: Final free mask.
         lam: Equality multipliers from the last subproblem (None if bound-only).
         traj: Visited free-set trajectory when tracked, else None.
+        residual: Natural residual ``max_i |min(x_i, s_i)|`` of the final
+            iterate, ``s`` the reduced gradient of its subproblem.
     """
 
     x: Vector
@@ -52,6 +58,7 @@ class _DriveOutcome(NamedTuple):
     free: NDArray[np.bool_]
     lam: Vector | None
     traj: list[tuple[int, ...]] | None
+    residual: float
 
 
 def _init_active_set(n: int, warm: tuple[NDArray[np.bool_], Vector] | None) -> tuple[NDArray[np.bool_], Vector | None]:
@@ -81,6 +88,30 @@ def _violators(
     return prim, dual, np.concatenate([prim, dual])
 
 
+def _single_pivot(
+    free: NDArray[np.bool_],
+    viol: NDArray[np.int_],
+    admissible: Admissible | None,
+) -> bool:
+    """Toggle the least-index violator whose toggle keeps the free set admissible.
+
+    Without a guard (``admissible is None``) this is the plain least-index Bland
+    pivot on ``min(viol)``. With a guard, a violator is skipped when toggling it
+    alone would make the free set inadmissible; adding an index never removes a
+    column of ``B_F``, so in the equality loop only primal drops are skipped.
+
+    Returns:
+        True when a pivot was applied, False when the guard rejected every
+        single toggle (``free`` is then left unchanged).
+    """
+    for i in np.sort(viol):
+        free[i] = not free[i]
+        if admissible is None or admissible(free):
+            return True
+        free[i] = not free[i]  # rejected: undo and try the next index
+    return False
+
+
 def _pivot(
     free: NDArray[np.bool_],
     prim: NDArray[np.int_],
@@ -89,7 +120,8 @@ def _pivot(
     n_bar: int,
     patience: int,
     p_max: int,
-) -> tuple[int, int, int]:
+    admissible: Admissible | None = None,
+) -> tuple[int, int, int, bool]:
     """Apply one working-set pivot, mutating ``free`` in place.
 
     Takes the fast batch exchange — drop every primal violator ``D``, add every
@@ -98,22 +130,37 @@ def _pivot(
     is exhausted without progress it falls back to a single least-index Bland
     pivot, the load-bearing anti-cycling guarantee behind finite termination.
 
-    Returns the updated ``(n_bar, patience, fallback_increment)``; the last is 1
-    when the Bland fallback fired, 0 on the batch fast path.
+    The optional ``admissible`` guard is the equality-augmented loop's rank
+    safeguard (``B_F`` keeps full row rank): a free set that is admissible before
+    the pivot stays admissible after it. A batch exchange that would break the
+    guard is rejected in favour of a single pivot, and the single pivot skips
+    violators whose toggle would break it. A free set that is inadmissible to
+    begin with (``B`` itself rank deficient, or a warm start) is not guarded.
+
+    Returns the updated ``(n_bar, patience, fallback_increment, stuck)``. The
+    increment is 1 when a single pivot fired (the Bland fallback, or a batch
+    exchange rejected by the guard) and 0 on the batch fast path; ``stuck`` is
+    True when the guard rejected every candidate and ``free`` is unchanged.
     """
+    guard = admissible if admissible is not None and admissible(free) else None
     n_viol = viol.size
     if n_viol < n_bar or patience > 0:  # fast path: progress, or patience remains
-        if n_viol < n_bar:
-            n_bar = n_viol
-            patience = p_max
-        else:
-            patience -= 1
-        free[prim] = False  # batch exchange: drop all D, add all V
-        free[dual] = True
-        return n_bar, patience, 0
-    i_star = int(np.min(viol))  # anti-cycling fallback: single Bland least-index pivot
-    free[i_star] = not free[i_star]
-    return n_bar, patience, 1
+        trial = free.copy()
+        trial[prim] = False  # batch exchange: drop all D, add all V
+        trial[dual] = True
+        if guard is None or guard(trial):
+            if n_viol < n_bar:
+                n_bar = n_viol
+                patience = p_max
+            else:
+                patience -= 1
+            free[:] = trial
+            return n_bar, patience, 0, False
+    # anti-cycling fallback, or a batch exchange the guard rejected: a single
+    # least-index pivot among the admissible ones
+    if _single_pivot(free, viol, guard):
+        return n_bar, patience, 1, False
+    return n_bar, patience, 0, True
 
 
 def _init_run_state(
@@ -181,6 +228,7 @@ def _drive(
     sub_solve: SubSolve,
     reduced_gradient: ReducedGradient,
     warm: tuple[NDArray[np.bool_], Vector] | None,
+    admissible: Admissible | None = None,
 ) -> _DriveOutcome:
     """Run the guarded primal-dual active-set loop and return its raw outcome.
 
@@ -202,13 +250,18 @@ def _drive(
             subproblem on the free set ``idx``.
         reduced_gradient: Callback ``(x, lam) -> s`` for the dual violator test.
         warm: Optional ``(free_mask, x_prev)`` pair from a previous solve.
+        admissible: Optional guard on the free mask, passed to :func:`_pivot`
+            (the equality loop's rank safeguard). When it rejects every
+            candidate pivot the loop stops with ``converged=False``.
 
     Returns:
-        A :class:`_DriveOutcome` with the final iterate, counters and free set.
+        A :class:`_DriveOutcome` with the final iterate, counters, free set and
+        natural residual.
     """
     free, x_guess, traj, cap = _init_run_state(n, track, max_outer, warm)
     x: Vector = np.zeros(n)
     lam: Vector | None = None
+    s: Vector | None = None
     n_bar, patience = n + 1, p_max
     outer = inner_total = fallback = 0
     converged = True
@@ -219,14 +272,20 @@ def _drive(
         inner_total += k_step
         if x_guess is not None:
             x_guess = x  # warm mode: newest iterate seeds the next reduced solve
-        prim, dual, viol = _violators(free, x, reduced_gradient(x, lam), tol)
+        s = reduced_gradient(x, lam)
+        prim, dual, viol = _violators(free, x, s, tol)
         if viol.size == 0:
-            break  # KKT satisfied -> unique global minimiser
-        n_bar, patience, fired = _pivot(free, prim, dual, viol, n_bar, patience, p_max)
+            break  # violator tests pass; the caller checks the natural residual
+        n_bar, patience, fired, stuck = _pivot(free, prim, dual, viol, n_bar, patience, p_max, admissible)
         fallback += fired
+        if stuck:
+            converged = False  # the rank guard rejected every pivot
+            break
     else:
         converged = False  # outer cap reached without certifying KKT
 
+    if s is None:  # no outer step was taken (max_outer = 0)
+        s = reduced_gradient(x, lam)
     return _DriveOutcome(
         x=x,
         outer=outer,
@@ -236,4 +295,15 @@ def _drive(
         free=free,
         lam=lam,
         traj=traj,
+        residual=_natural_residual(x, s),
     )
+
+
+def _natural_residual(x: Vector, s: Vector) -> float:
+    """Return the natural residual ``max_i |min(x_i, s_i)|`` of the complementarity system.
+
+    Zero exactly at the solution of ``x >= 0, s >= 0, x's = 0``; for the
+    bound-constrained problem it bounds the error a posteriori by
+    ``||x - x*||_2 <= (1 + lambda_max(A)) / lambda_min(A) * ||min(x, s)||_2``.
+    """
+    return float(np.max(np.abs(np.minimum(x, s)), initial=0.0))

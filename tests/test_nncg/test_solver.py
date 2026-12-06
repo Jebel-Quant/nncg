@@ -23,8 +23,10 @@ from nncg import (
     NystromConfig,
     kkt_violation,
 )
+from nncg.krylov import KrylovConfig
 from tests.problems import (
     make_adversarial,
+    make_deriv2_nnls,
     make_eq_problem,
     make_problem,
     make_scaled_eq_problem,
@@ -812,3 +814,126 @@ def test_make_scaled_problem_spread() -> None:
     k1 = float(np.linalg.cond(a1))
     k2 = float(np.linalg.cond(a2))
     assert k2 > 10 * k1
+
+
+# --- converged certifies the natural residual, not only the sign tests ---
+
+
+def test_loose_inner_solve_is_not_reported_converged() -> None:
+    """A loose CG tolerance passes the sign tests far from the minimiser and is flagged.
+
+    On ``deriv2`` (``alpha = 1e-7``, ``kappa ~ 1e7``) CG at relative tolerance
+    ``1e-4`` stops after one outer step with the signs of ``x_F`` and ``s_B``
+    "right" and a relative error above 0.5. The sign tests alone would report a
+    certificate; the natural-residual check must not.
+    """
+    a, b, _ = make_deriv2_nnls(128, alpha=1e-7)
+    op = DenseOperator(a)
+    ref = ActiveSetSolver(inner=Exact()).solve(op, b)
+    loose = ActiveSetSolver(inner=CG(krylov=KrylovConfig(tol=1e-4, maxit=128))).solve(op, b)
+    rel_err = np.linalg.norm(loose.x - ref.x) / np.linalg.norm(ref.x)
+    assert rel_err > 0.1
+    assert not loose.converged
+    assert loose.residual > ActiveSetConfig().tol
+    assert ref.converged
+
+
+def test_residual_is_natural_residual_and_bounds_the_error() -> None:
+    """``Result.residual`` is ``max|min(x, Ax - b)|`` and obeys Proposition 5's error bound."""
+    a, b, lam_low = make_deriv2_nnls(128, alpha=1e-5)
+    op = DenseOperator(a)
+    ref = ActiveSetSolver(inner=Exact()).solve(op, b)
+    for tol in (1e-4, 1e-8, 1e-12):
+        res = ActiveSetSolver(inner=CG(krylov=KrylovConfig(tol=tol, maxit=128))).solve(op, b)
+        nat = np.minimum(res.x, a @ res.x - b)
+        assert res.residual == pytest.approx(float(np.max(np.abs(nat))), abs=1e-15)
+        lam_max = float(np.linalg.eigvalsh(a)[-1])
+        bound = (1.0 + lam_max) / lam_low * float(np.linalg.norm(nat))
+        assert np.linalg.norm(res.x - ref.x) <= bound * (1.0 + 1e-8) + 1e-12
+
+
+def test_converged_runs_have_small_residual() -> None:
+    """Every certified run reports a residual within ``tol * max(1, max|b|)``."""
+    a, b, *_ = make_problem(60, kappa=1e4, seed=3)
+    res = ActiveSetSolver(inner=CG()).solve(DenseOperator(a), b)
+    assert res.converged
+    assert res.residual <= 1e-8 * max(1.0, float(np.max(np.abs(b))))
+
+
+def test_zero_outer_steps_reports_residual_of_origin() -> None:
+    """With ``max_outer=0`` no step runs; the residual is that of ``x = 0``."""
+    b = np.array([1.0, -2.0, 3.0])
+    res = ActiveSetSolver(inner=CG(), config=ActiveSetConfig(max_outer=0)).solve(DenseOperator(np.eye(3)), b)
+    assert not res.converged
+    assert res.outer == 0
+    assert res.residual == pytest.approx(3.0)
+
+
+# --- rank safeguard of the equality-augmented loop (B_F keeps full row rank) ---
+
+
+def test_eq_batch_drop_breaking_rank_is_replaced_by_single_pivot() -> None:
+    """A batch drop that empties a row of ``B_F`` is rejected for a single least-index pivot.
+
+    ``x_0 = x_1`` and ``x_2 + x_3 = 1`` with ``b`` pulling ``x_0, x_1`` negative:
+    on the full free set both are primal violators, and dropping both at once
+    leaves the first row of ``B_F`` zero. The guard drops only ``x_0``; ``x_1`` is
+    then pinned to zero by ``x_0 = x_1`` and the loop certifies the minimiser.
+    """
+    a = DenseOperator(2.0 * np.eye(4))
+    b = np.array([-2.0, -2.0, 1.0, 1.0])
+    b_eq = np.array([[1.0, -1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 1.0]])
+    c_eq = np.array([0.0, 1.0])
+    res = ActiveSetSolver(inner=CG(), config=ActiveSetConfig(track=True)).solve_eq(a, b, b_eq, c_eq)
+    assert res.converged
+    assert res.traj is not None
+    assert res.traj[:2] == [(0, 1, 2, 3), (1, 2, 3)]
+    assert res.fallback == 1
+    assert np.allclose(res.x, [0.0, 0.0, 0.5, 0.5])
+    assert np.allclose(b_eq @ res.x, c_eq)
+
+
+def test_eq_every_pivot_breaking_rank_stops_unconverged() -> None:
+    """When every candidate pivot would break the rank of ``B_F`` the loop stops unconverged.
+
+    ``x_0 = -1`` is infeasible with ``x >= 0``: the only violator is the drop of
+    ``x_0``, which would empty the single row of ``B_F``.
+    """
+    a = DenseOperator(2.0 * np.eye(3))
+    b_eq = np.array([[1.0, 0.0, 0.0]])
+    res = ActiveSetSolver(inner=CG()).solve_eq(a, np.ones(3), b_eq, np.array([-1.0]))
+    assert not res.converged
+    assert res.free.all()
+    assert res.outer == 1
+
+
+def test_eq_bland_fallback_skips_rank_breaking_drop() -> None:
+    """With patience exhausted the Bland pivot skips a rank-breaking least index.
+
+    ``p_max = 0`` sends every non-improving step to the single pivot; the
+    least-index violator ``x_0`` alone spans the first row of ``B``, so the guard
+    must pass over it to the next violator.
+    """
+    a = DenseOperator(2.0 * np.eye(4))
+    b = np.array([-2.0, -2.0, -2.0, 4.0])
+    b_eq = np.array([[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 1.0, 1.0]])
+    c_eq = np.array([0.0, 1.0])
+    res = ActiveSetSolver(inner=CG(), config=ActiveSetConfig(p_max=0, track=True)).solve_eq(a, b, b_eq, c_eq)
+    assert res.converged
+    assert res.traj is not None
+    assert all(0 in f for f in res.traj)  # x_0 is never dropped
+    assert np.allclose(b_eq @ res.x, c_eq)
+
+
+def test_eq_drop_leaving_fewer_free_columns_than_rows_is_rejected() -> None:
+    """A drop that leaves fewer free columns than equality rows is rank deficient outright.
+
+    ``B = I`` pins ``x = c`` with ``c_0 = -1`` infeasible; dropping ``x_0`` would
+    leave one free column for two rows, so the guard rejects it and the loop
+    stops unconverged.
+    """
+    res = ActiveSetSolver(inner=CG()).solve_eq(
+        DenseOperator(2.0 * np.eye(2)), np.ones(2), np.eye(2), np.array([-1.0, 1.0])
+    )
+    assert not res.converged
+    assert res.free.all()

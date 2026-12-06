@@ -270,3 +270,40 @@ def make_scaled_problem(
     s_star = np.zeros(n)
     s_star[perm[k:]] = rng.uniform(0.5, 1.5, size=n - k)
     return a, a @ x_star - s_star, x_star
+
+
+def make_deriv2_nnls(n: int, alpha: float, noise: float = 1e-3, seed: int = 0) -> tuple[Matrix, Vector, float]:
+    """Tikhonov-regularised NNLS on Hansen's ``deriv2`` test problem (no planted optimum).
+
+    ``M`` is the Galerkin discretisation of the Green's function of the second
+    derivative on ``[0, 1]`` (Regularization Tools, example 1), the data are
+    ``d = M t`` plus Gaussian noise of relative size ``noise``, and the problem is
+    ``min_{x >= 0} 1/2 ||M x - d||^2 + beta/2 ||x||^2`` with ``beta = alpha
+    ||M||_2^2``, so ``A = M^T M + beta I`` has condition number about
+    ``1 + 1/alpha``. The minimiser is not known in closed form: compare against
+    an exact-inner solve.
+
+    Args:
+        n: Problem dimension.
+        alpha: Relative Tikhonov weight.
+        noise: Relative size of the data noise.
+        seed: Seed of the random generator.
+
+    Returns:
+        The tuple ``(A, b, lambda_min)`` with ``lambda_min = beta`` a lower bound
+        on the smallest eigenvalue of ``A``.
+    """
+    h = 1.0 / n
+    i = np.arange(1, n + 1)[:, None]
+    j = np.arange(1, n + 1)[None, :]
+    lower = np.where(j < i, h**2 * (j - 0.5) * ((i - 0.5) * h - 1.0), 0.0)
+    m = lower + lower.T
+    k = np.arange(1, n + 1)
+    m[np.diag_indices(n)] = h**2 * ((k**2 - k + 0.25) * h - (k - 2.0 / 3.0))
+    t = (np.arange(n) + 0.5) * h
+    rng = np.random.default_rng(seed)
+    d = m @ t
+    d = d + noise * np.linalg.norm(d) / np.sqrt(n) * rng.standard_normal(n)
+    beta = alpha * float(np.linalg.norm(m, 2)) ** 2
+    a = m.T @ m + beta * np.eye(n)
+    return a, m.T @ d, beta
