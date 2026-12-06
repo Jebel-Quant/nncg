@@ -40,9 +40,10 @@ def _saddle_solve(
     (the ``v0`` column warm-started at ``x0``, the ``v1`` columns cold), forms the
     SPD Schur complement ``S = B_F A_F^{-1} B_F^T`` and recovers the multipliers
     from ``S lambda = c - B_F v0`` before back-substituting ``x_F = v0 + v1 lambda``.
-    When ``B_F`` is rank-deficient ``S`` is singular and the multipliers fall back
-    to the least-squares solution; the caller's feasibility check then decides
-    whether ``B x = c`` actually holds.
+    When ``B_F`` is rank-deficient (only on an unguarded warm-start free set)
+    ``S`` is singular and the multipliers fall back to the least-squares
+    solution; the caller's feasibility check then decides whether ``B x = c``
+    actually holds.
 
     Args:
         inner: The inner solver driving each free-block solve.
@@ -116,6 +117,33 @@ def _full_row_rank(b_f: Matrix, p: int) -> bool:
     if b_f.shape[1] < p:
         return False
     return int(np.linalg.matrix_rank(b_f)) == p
+
+
+def _independent_rows(b_eq: Matrix, c_eq: Vector) -> tuple[Matrix, Vector, Matrix | None]:
+    """Replace a rank-deficient ``B x = c`` by an equivalent system of full row rank.
+
+    With ``B = U S V^T`` and ``r = rank(B) < p``, the ``r`` rows ``U_r^T B`` span
+    the same row space as ``B``, so for a consistent ``c`` the system
+    ``U_r^T B x = U_r^T c`` has the same solutions as ``B x = c``. Its multipliers
+    map back as ``lambda = U_r lambda_r``, because ``(U_r^T B)^T lambda_r =
+    B^T U_r lambda_r``. An inconsistent ``c`` is projected onto the range of
+    ``B``; the caller's feasibility check against the original ``B`` and ``c``
+    then refuses to certify the result.
+
+    Args:
+        b_eq: Equality matrix ``B`` of shape ``(p, n)``.
+        c_eq: Equality right-hand side ``c`` of shape ``(p,)``.
+
+    Returns:
+        ``(B_r, c_r, U_r)``; ``B`` and ``c`` themselves with ``U_r = None`` when
+        ``B`` already has full row rank.
+    """
+    p = b_eq.shape[0]
+    if _full_row_rank(b_eq, p):
+        return b_eq, c_eq, None
+    u = np.linalg.svd(b_eq, full_matrices=False)[0]
+    u_r = u[:, : int(np.linalg.matrix_rank(b_eq))]
+    return u_r.T @ b_eq, u_r.T @ c_eq, u_r
 
 
 def _eq_feasible(b_eq: Matrix, c_eq: Vector, x: Vector, tol: float) -> bool:

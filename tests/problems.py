@@ -307,3 +307,30 @@ def make_deriv2_nnls(n: int, alpha: float, noise: float = 1e-3, seed: int = 0) -
     beta = alpha * float(np.linalg.norm(m, 2)) ** 2
     a = m.T @ m + beta * np.eye(n)
     return a, m.T @ d, beta
+
+
+def make_sparse_eq_problem(seed: int) -> tuple[Matrix, Vector, Matrix, Vector]:
+    """Random feasible QP whose equality rows have only 1-3 non-zeros.
+
+    With so few columns per row a primal drop often removes the last free column
+    of a row, so the rank safeguard of ``solve_eq`` is exercised on most
+    instances, and ``B`` itself is sometimes rank deficient. ``n`` is drawn from
+    ``8..39``, ``p`` from ``2..5``; ``c = B x0`` for a random ``x0 >= 0``, so the
+    problem is feasible. There is no planted optimum: compare against an
+    exact-inner solve or check the KKT conditions.
+
+    Args:
+        seed: Seed of the random generator.
+
+    Returns:
+        The tuple ``(A, b, B, c)`` with ``A`` SPD of shape ``(n, n)``.
+    """
+    rng = np.random.default_rng(seed)
+    n, p, k = int(rng.integers(8, 40)), int(rng.integers(2, 6)), int(rng.integers(1, 4))
+    b_eq = np.zeros((p, n))
+    for i in range(p):
+        b_eq[i, rng.choice(n, k, replace=False)] = rng.uniform(0.5, 2.0, k)
+    c_eq = b_eq @ np.abs(rng.standard_normal(n))
+    m = rng.standard_normal((n, n))
+    a = m.T @ m / n + 0.1 * np.eye(n)
+    return a, 3.0 * rng.standard_normal(n), b_eq, c_eq

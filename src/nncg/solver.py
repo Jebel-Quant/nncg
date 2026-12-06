@@ -31,7 +31,7 @@ from cvx.linalg import Matrix, SymmetricOperator, Vector
 from numpy.typing import NDArray
 
 from ._active_set import Admissible, ReducedGradient, SubSolve, _drive
-from ._equality import _eq_feasible, _full_row_rank, _require_eq_shapes, _saddle_solve
+from ._equality import _eq_feasible, _full_row_rank, _independent_rows, _require_eq_shapes, _saddle_solve
 from .certificate import _require_operator
 
 
@@ -72,7 +72,10 @@ class ActiveSetConfig:
             least-index Bland fallback pivot. Any value gives finite termination.
         track: Record the visited free-set trajectory in ``Result.traj``.
         max_outer: Optional cap on outer steps; when hit, the current iterate is
-            returned with ``converged=False``.
+            returned with ``converged=False``. Without a cap the loop still
+            ends: it stops with ``converged=False`` when it revisits a state
+            (free set, best violator count, patience), which the pivot rule
+            would then repeat forever.
     """
 
     tol: float = 1e-8
@@ -92,14 +95,15 @@ class Result:
             direct inner solve counts as one.
         fallback: Number of single pivots taken: least-index Bland fallbacks,
             and (equality-augmented solves) batch exchanges replaced by a
-            single pivot because they would have broken the rank of ``B_F``.
+            single pivot or a swap because they would have broken the rank of
+            ``B_F``.
         converged: True when the loop stopped at the sign tests *and* the
             natural residual is small, ``residual <= tol * max(1, max|b|)``.
             False when the ``max_outer`` cap stopped the loop first, when the
-            sign tests passed but the residual is too large (a loose inner
-            solve), or (equality-augmented solves) when the final iterate
-            violates ``B x = c`` or every pivot would break the rank of
-            ``B_F``. ``converged`` bounds the residual, not the error: the
+            loop revisited a state, when the sign tests passed but the residual
+            is too large (a loose inner solve), or (equality-augmented solves)
+            when the final iterate violates ``B x = c`` or every pivot and swap
+            would break the rank of ``B_F``. ``converged`` bounds the residual, not the error: the
             error obeys ``||x - x*||_2 <= (1 + lambda_max(A)) / lambda_min(A)
             * ||min(x, s)||_2`` and can stay large on an ill-conditioned
             ``A`` (Proposition 5 of the accompanying paper).
@@ -268,16 +272,22 @@ class ActiveSetSolver:
         (for ``p > 1``, or a row of ``B`` with few non-zeros), so the pivots are
         guarded: a batch exchange that would leave ``B_F`` rank deficient is
         rejected in favour of a single least-index pivot, and single pivots that
-        would do so are skipped. When every candidate pivot is rejected the loop
-        stops with ``converged=False``. The guard only protects a free set of
-        full row rank; if ``B`` itself (or a warm-start free set) is rank
-        deficient, the multipliers fall back to least squares and the
-        feasibility check below decides.
+        would do so are skipped. When every single pivot is rejected, a primal
+        violator is swapped out against the bound index of smallest reduced
+        gradient that keeps the rank. Only when no swap keeps it either does the
+        loop stop with ``converged=False``. A rank-deficient ``B`` is first
+        replaced by ``r = rank(B)`` independent rows spanning the same row space
+        (``U_r^T B x = U_r^T c`` from the SVD ``B = U S V^T``), which has the same
+        solutions when ``c`` is consistent; the multipliers are mapped back to
+        one per row of ``B``. The guard only protects a free set of full row
+        rank; on a warm-start free set that is rank deficient the multipliers
+        fall back to least squares and the feasibility check below decides.
 
         Args:
             a: The SPD operator ``A`` (a :class:`cvx.linalg.SymmetricOperator`).
             b: The linear term ``b``.
-            b_eq: Equality matrix ``B`` of shape ``(p, n)``, full row rank.
+            b_eq: Equality matrix ``B`` of shape ``(p, n)``; a rank-deficient
+                ``B`` is reduced to independent rows (see above).
             c_eq: Equality right-hand side ``c`` of shape ``(p,)``.
             warm: Optional ``(free_mask, x_prev)`` pair from a previous solve.
                 Starts the loop from that free set and seeds the ``v0`` solve of
@@ -308,23 +318,26 @@ class ActiveSetSolver:
         """
         _require_operator(a, b)
         _require_eq_shapes(b_eq, c_eq, len(b))
+        b_red, c_red, u_r = _independent_rows(b_eq, c_eq)
 
         def sub_solve(idx: NDArray[np.int_], x0: Vector | None) -> tuple[Vector, Vector | None, int]:
             """Solve the saddle system on the free set via the p-by-p Schur complement."""
-            return _saddle_solve(self.inner, a, b, b_eq, c_eq, idx, x0)
+            return _saddle_solve(self.inner, a, b, b_red, c_red, idx, x0)
 
         def reduced_gradient(x: Vector, lam: Vector | None) -> Vector:
             """Return the constrained reduced gradient ``s = A x - b - B^T lam``."""
-            correction = b_eq.T @ lam if lam is not None else np.zeros_like(b)
+            correction = b_red.T @ lam if lam is not None else np.zeros_like(b)
             return a.matvec(x) - b - correction
 
-        p = b_eq.shape[0]
+        p = b_red.shape[0]
 
         def full_row_rank(free: NDArray[np.bool_]) -> bool:
             """Return whether ``B_F`` keeps full row rank ``p`` on the free mask."""
-            return _full_row_rank(b_eq[:, free], p)
+            return _full_row_rank(b_red[:, free], p)
 
         result = self._run(len(b), sub_solve, reduced_gradient, warm, _scale(b), full_row_rank)
+        if u_r is not None and result.lam is not None:
+            result = replace(result, lam=u_r @ result.lam)
         if result.converged and not _eq_feasible(b_eq, c_eq, result.x, self.config.tol):
             return replace(result, converged=False)
         return result
