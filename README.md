@@ -82,7 +82,8 @@ pass a plain SPD array and name the inner solver as a string:
 >>> b = rng.standard_normal(200)
 
 >>> res = solve_nnqp(A, b, inner="cg")  # inner solver: "cg" / "jacobi" / "nystrom" / "global_nystrom" / "exact"
->>> assert res.converged  # stopped on the KKT certificate
+>>> assert res.converged  # sign tests passed and the natural residual is small
+>>> assert res.residual <= 1e-8 * max(1.0, abs(b).max())  # max|min(x, Ax - b)|
 
 >>> # equality-augmented: minimise subject to x >= 0 and B x = c
 >>> B = np.ones((1, 200))  # p = 1: the budget 1'x = 1

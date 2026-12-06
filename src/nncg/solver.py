@@ -22,6 +22,7 @@ ridge)`` for ``A = M^T M + ridge I`` so the ``n x n`` matrix is never formed.
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, field, replace
 from typing import Protocol
 
@@ -29,8 +30,8 @@ import numpy as np
 from cvx.linalg import Matrix, SymmetricOperator, Vector
 from numpy.typing import NDArray
 
-from ._active_set import ReducedGradient, SubSolve, _drive
-from ._equality import _eq_feasible, _require_eq_shapes, _saddle_solve
+from ._active_set import Admissible, ReducedGradient, SubSolve, _drive
+from ._equality import _eq_feasible, _full_row_rank, _require_eq_shapes, _saddle_solve
 from .certificate import _require_operator
 
 
@@ -89,15 +90,27 @@ class Result:
         outer: Number of outer active-set steps taken.
         inner: Total inner (CG/PCG) iterations across all outer steps; each
             direct inner solve counts as one.
-        fallback: Number of least-index Bland fallback pivots taken.
-        converged: True when the KKT exit was reached; False when an
-            ``max_outer`` cap stopped the loop first, or (equality-augmented
-            solves) when the final iterate violates ``B x = c``.
+        fallback: Number of single pivots taken: least-index Bland fallbacks,
+            and (equality-augmented solves) batch exchanges replaced by a
+            single pivot because they would have broken the rank of ``B_F``.
+        converged: True when the loop stopped at the sign tests *and* the
+            natural residual is small, ``residual <= tol * max(1, max|b|)``.
+            False when the ``max_outer`` cap stopped the loop first, when the
+            sign tests passed but the residual is too large (a loose inner
+            solve), or (equality-augmented solves) when the final iterate
+            violates ``B x = c`` or every pivot would break the rank of
+            ``B_F``. ``converged`` bounds the residual, not the error: the
+            error obeys ``||x - x*||_2 <= (1 + lambda_max(A)) / lambda_min(A)
+            * ||min(x, s)||_2`` and can stay large on an ill-conditioned
+            ``A`` (Proposition 5 of the accompanying paper).
         free: Boolean mask of the final free set.
         lam: Multipliers of the equality constraints (equality-augmented
             solves only; None otherwise).
         traj: The sequence of visited free sets as index tuples when
             trajectory tracking was requested; None otherwise.
+        residual: Natural residual ``max_i |min(x_i, s_i)|`` of the final
+            iterate, with ``s = A x - b`` (``s = A x - b - B^T lam`` for
+            equality-augmented solves). NaN only for a hand-built ``Result``.
     """
 
     x: Vector
@@ -108,6 +121,7 @@ class Result:
     free: NDArray[np.bool_]
     lam: Vector | None = None
     traj: list[tuple[int, ...]] | None = None
+    residual: float = math.nan
 
 
 @dataclass(frozen=True)
@@ -147,8 +161,9 @@ class ActiveSetSolver:
         >>> res.free.tolist()
         [True, False]
 
-        ``converged`` is the KKT exit, which :func:`nncg.kkt_violation` scores
-        independently — zero certifies the unique global minimiser:
+        ``converged`` means the sign tests passed and the natural residual
+        ``res.residual`` is within tolerance; :func:`nncg.kkt_violation` scores the
+        iterate independently — zero certifies the unique global minimiser:
 
         >>> round(kkt_violation(a, b, res.x), 12)
         0.0
@@ -182,7 +197,11 @@ class ActiveSetSolver:
         Each free-block solve is delegated to :attr:`inner`; the reduced matrix
         is never materialised and ``A`` is never refactorised. The batch
         block-pivot fast path is guarded by a least-index Bland fallback, so
-        termination at the unique global minimiser is unconditional.
+        with exact inner solves termination at the unique global minimiser is
+        unconditional. With inexact (CG) inner solves the loop stops when the
+        signs of ``x_F`` and ``s_B`` pass the tests, which a loose inner
+        tolerance can reach far from the minimiser; the natural-residual check
+        behind ``converged`` catches that.
 
         Args:
             a: The SPD operator ``A`` (a :class:`cvx.linalg.SymmetricOperator`) —
@@ -197,9 +216,13 @@ class ActiveSetSolver:
                 parameter step the loop then terminates in a single outer step.
 
         Returns:
-            A :class:`Result`; ``converged`` is True iff the KKT system was
-            satisfied to ``config.tol``, which certifies the unique global
-            minimiser.
+            A :class:`Result`. ``converged`` is True iff the sign tests passed
+            at ``config.tol`` and the natural residual satisfies
+            ``max|min(x, A x - b)| <= tol * max(1, max|b|)``. It certifies a
+            small residual, not a small error; the error bound is
+            ``||x - x*||_2 <= (1 + lambda_max(A)) / lambda_min(A) *
+            ||min(x, A x - b)||_2``, so on an ill-conditioned ``A`` tighten the
+            inner tolerance or check against that bound.
 
         Raises:
             TypeError: When ``a`` is not a :class:`cvx.linalg.SymmetricOperator`.
@@ -221,7 +244,7 @@ class ActiveSetSolver:
             """Return the reduced gradient ``s = A x - b``."""
             return a.matvec(x) - b
 
-        return self._run(len(b), sub_solve, reduced_gradient, warm)
+        return self._run(len(b), sub_solve, reduced_gradient, warm, _scale(b))
 
     def solve_eq(
         self,
@@ -238,8 +261,18 @@ class ActiveSetSolver:
         ``S = B_F A_F^{-1} B_F^T``: the ``p + 1`` right-hand sides share the
         operator ``A_F`` and are each one inner solve, then ``S lambda = c - B_F
         v0`` fixes the multipliers in closed form. The single normalisation
-        ``1^T x = beta`` is the ``p = 1`` case. ``B`` must have full row rank on
-        the visited free sets (automatic for ``p = 1``).
+        ``1^T x = beta`` is the ``p = 1`` case.
+
+        ``B_F`` must have full row rank on every visited free set for ``S`` to be
+        invertible. A primal drop can remove columns of ``B_F`` and break this
+        (for ``p > 1``, or a row of ``B`` with few non-zeros), so the pivots are
+        guarded: a batch exchange that would leave ``B_F`` rank deficient is
+        rejected in favour of a single least-index pivot, and single pivots that
+        would do so are skipped. When every candidate pivot is rejected the loop
+        stops with ``converged=False``. The guard only protects a free set of
+        full row rank; if ``B`` itself (or a warm-start free set) is rank
+        deficient, the multipliers fall back to least squares and the
+        feasibility check below decides.
 
         Args:
             a: The SPD operator ``A`` (a :class:`cvx.linalg.SymmetricOperator`).
@@ -256,10 +289,12 @@ class ActiveSetSolver:
         Returns:
             A :class:`Result` with the multipliers in ``lam``. The reduced
             gradient underlying the dual test is ``s = A x - b - B^T lam``.
-            ``converged`` additionally requires ``max|B x - c| <= tol *
-            max(1, max|c|)``: a rank-deficient ``B`` with an inconsistent ``c``
-            can pass the KKT test while infeasible, and is returned with
-            ``converged=False`` rather than certified.
+            ``converged`` requires the natural residual
+            ``max|min(x, s)| <= tol * max(1, max|b|)`` as in :meth:`solve`, and
+            additionally ``max|B x - c| <= tol * max(1, max|c|)``: a
+            rank-deficient ``B`` with an inconsistent ``c`` can pass the KKT
+            test while infeasible, and is returned with ``converged=False``
+            rather than certified.
 
         Raises:
             TypeError: When ``a`` is not a :class:`cvx.linalg.SymmetricOperator`.
@@ -283,7 +318,13 @@ class ActiveSetSolver:
             correction = b_eq.T @ lam if lam is not None else np.zeros_like(b)
             return a.matvec(x) - b - correction
 
-        result = self._run(len(b), sub_solve, reduced_gradient, warm)
+        p = b_eq.shape[0]
+
+        def full_row_rank(free: NDArray[np.bool_]) -> bool:
+            """Return whether ``B_F`` keeps full row rank ``p`` on the free mask."""
+            return _full_row_rank(b_eq[:, free], p)
+
+        result = self._run(len(b), sub_solve, reduced_gradient, warm, _scale(b), full_row_rank)
         if result.converged and not _eq_feasible(b_eq, c_eq, result.x, self.config.tol):
             return replace(result, converged=False)
         return result
@@ -294,6 +335,8 @@ class ActiveSetSolver:
         sub_solve: SubSolve,
         reduced_gradient: ReducedGradient,
         warm: tuple[NDArray[np.bool_], Vector] | None,
+        scale: float,
+        admissible: Admissible | None = None,
     ) -> Result:
         """Run the guarded primal-dual active-set loop.
 
@@ -317,19 +360,29 @@ class ActiveSetSolver:
             warm: Optional ``(free_mask, x_prev)`` pair from a previous solve.
                 Starts the loop from that free set and seeds every subproblem
                 solve from the newest iterate.
+            scale: Scale of the natural-residual test: ``converged`` requires
+                ``residual <= tol * scale``.
+            admissible: Optional guard on the free mask (the rank safeguard of
+                :meth:`solve_eq`).
 
         Returns:
             A :class:`Result`; ``lam`` is whatever the last subproblem returned.
         """
         cfg = self.config
-        out = _drive(cfg.tol, cfg.p_max, cfg.track, cfg.max_outer, n, sub_solve, reduced_gradient, warm)
+        out = _drive(cfg.tol, cfg.p_max, cfg.track, cfg.max_outer, n, sub_solve, reduced_gradient, warm, admissible)
         return Result(
             x=out.x,
             outer=out.outer,
             inner=out.inner,
             fallback=out.fallback,
-            converged=out.converged,
+            converged=out.converged and out.residual <= cfg.tol * scale,
             free=out.free,
             lam=out.lam,
             traj=out.traj,
+            residual=out.residual,
         )
+
+
+def _scale(b: Vector) -> float:
+    """Scale of the natural-residual test, ``max(1, max|b|)`` (as for ``B x = c``)."""
+    return max(1.0, float(np.max(np.abs(b), initial=0.0)))
