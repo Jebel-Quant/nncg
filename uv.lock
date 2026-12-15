@@ -458,7 +458,7 @@ wheels = [
 
 [[package]]
 name = "marimo"
-version = "0.26.0"
+version = "0.26.1"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "click", marker = "sys_platform != 'emscripten'" },
@@ -481,9 +481,9 @@ dependencies = [
     { name = "uvicorn", marker = "sys_platform != 'emscripten'" },
     { name = "websockets", marker = "sys_platform != 'emscripten'" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/30/92/2c76c36c966b1dd0a66f86186cb4190458944e2eda2c4bc9fe0bfbd3c7a5/marimo-0.26.0.tar.gz", hash = "sha256:5b84aadab56724c4da86ec21f88e6fc7b5f40507ef486a1cac71d6518fca2e3c", size = 37932349, upload-time = "2026-11-24T23:53:12.311Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/76/b6/b2fb6fd3bdeb1b21ab92c5face5a19711ac225f38f29528b9f8c344a64dd/marimo-0.26.1.tar.gz", hash = "sha256:5c2401e473b8497579c1d4c8ff8f18db7cd0f0434f4d11e0df4c01f658779dd6", size = 38006888, upload-time = "2026-12-03T22:23:55.031Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/d6/df/f54fb8ca074936141eb3f9684abc0ec8ba3f6bd2d63befefc935bc9ce166/marimo-0.26.0-py3-none-any.whl", hash = "sha256:ae87e8c7ba7dfb36148f94bdaf2febf3e22816723d3cca97c3aa0e28b75450e3", size = 38526235, upload-time = "2026-11-24T23:53:08.812Z" },
+    { url = "https://files.pythonhosted.org/packages/e0/65/b04c2d5b79228e4e26f7f02e976b83e819a44a77ce15a329b7c3c68a4aff/marimo-0.26.1-py3-none-any.whl", hash = "sha256:e68bd51badf06929d5810bfdde9847df27a2903e90943e666a4c2f8afc58d02f", size = 38604302, upload-time = "2026-12-03T22:23:39.902Z" },
 ]
 
 [[package]]
