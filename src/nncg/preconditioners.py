@@ -332,7 +332,8 @@ def _masked_nystrom(sketch: GlobalNystromSketch, idx: NDArray[np.int_]) -> Preco
     mu = sketch.mu
     c_inv = 1.0 / (sketch.lam - mu)
     gram = u_f.T @ u_f
-    k_inv = np.linalg.inv(np.diag(c_inv) + gram / mu)
+    k = np.diag(c_inv) + gram / mu
+    k_inv = np.linalg.solve(k, np.eye(k.shape[0]))
 
     def apply(r: Vector) -> Vector:
         """Apply ``M^{-1}`` via the general Woodbury update on the masked basis."""
