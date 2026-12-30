@@ -1,10 +1,8 @@
-"""The KKT certificate for the non-negative quadratic program and its shared precondition.
+"""The KKT certificate for the non-negative quadratic program.
 
 :func:`kkt_violation` scores how far a candidate is from the unique global
 minimiser of ``min_{x>=0} 1/2 x'Ax - b'x`` — zero certifies optimality — and is
 the load-bearing check the paper's numerical study reports against.
-:func:`_require_operator` is the one operator/right-hand-side precondition shared
-by the certificate and both :class:`nncg.solver.ActiveSetSolver` entry points.
 """
 
 from __future__ import annotations
@@ -12,28 +10,7 @@ from __future__ import annotations
 import numpy as np
 from cvx.linalg import SymmetricOperator, Vector
 
-_NEEDS_OPERATOR = (
-    "the quadratic term must be a cvx.linalg.SymmetricOperator: wrap a dense SPD "
-    "array in DenseOperator(a), or pass GramOperator(M, ridge) for A = M'M + ridge*I"
-)
-
-
-def _require_operator(a: SymmetricOperator, b: Vector) -> None:
-    """Validate that ``a`` is a symmetric operator whose dimension matches ``b``.
-
-    Args:
-        a: The quadratic term, expected to be a :class:`cvx.linalg.SymmetricOperator`.
-        b: The linear term ``b``.
-
-    Raises:
-        TypeError: When ``a`` is not a :class:`cvx.linalg.SymmetricOperator`.
-        ValueError: When the operator dimension does not match ``len(b)``.
-    """
-    if not isinstance(a, SymmetricOperator):
-        raise TypeError(_NEEDS_OPERATOR)
-    if a.n != len(b):
-        msg = f"operator dimension {a.n} does not match len(b) = {len(b)}"
-        raise ValueError(msg)
+from ._operator import require_operator
 
 
 def kkt_violation(a: SymmetricOperator, b: Vector, x: Vector) -> float:
@@ -64,7 +41,7 @@ def kkt_violation(a: SymmetricOperator, b: Vector, x: Vector) -> float:
         >>> kkt_violation(a, b, np.zeros(2)) > 0
         True
     """
-    _require_operator(a, b)
+    require_operator(a, b)
     s = a.matvec(x) - b
     # The leading 0.0 is a floor on a quantity that is mathematically non-negative
     # already, and it is there for the sign of zero rather than the magnitude: when

@@ -30,11 +30,12 @@ changes are overwritten on the next sync. Repo-owned files are `Makefile`,
   `Result` dataclass.
 - `src/nncg/_active_set.py` — the pure active-set primitives the loop is built
   from: free-set seeding, the primal/dual violator split, the guarded batch/Bland
-  `_pivot`, and the `_drive` driver loop.
-- `src/nncg/_equality.py` — the equality-augmented `_saddle_solve` (the p-by-p
+  `pivot`, and the `drive` driver loop.
+- `src/nncg/_equality.py` — the equality-augmented `saddle_solve` (the p-by-p
   Schur-complement elimination behind `ActiveSetSolver.solve_eq`).
-- `src/nncg/certificate.py` — the public `kkt_violation` certificate and the
-  shared `_require_operator` precondition.
+- `src/nncg/certificate.py` — the public `kkt_violation` certificate.
+- `src/nncg/_operator.py` — `require_operator`, the precondition the certificate
+  and every solver entry point share.
 - `src/nncg/inner.py` — the built-in inner solvers (`CG`, `Jacobi`, `Nystrom`,
   `Exact`).
 - `src/nncg/mprgp.py` — MPRGP (Dostál & Schöberl), a standalone matrix-free
@@ -43,8 +44,10 @@ changes are overwritten on the next sync. Repo-owned files are `Makefile`,
   active-set loop — conjugate-gradient / expansion / proportioning steps under
   the proportioning test, no factorisation. Bound constraints only (the equality
   variant needs a SMALBE/SMALSE outer wrap and is out of scope here).
+- `src/nncg/_gradients.py` — the projected-gradient pieces and the feasible step
+  that MPRGP is built from.
 - `src/nncg/preconditioners.py` — the free-block operator and preconditioner
-  builders the inner solvers run on (`_free_matvec`, `_jacobi`, and the
+  builders the inner solvers run on (`free_matvec`, `jacobi_preconditioner`, and the
   randomized-Nyström machinery plus `NystromConfig`).
 - `src/nncg/api.py` — the one-call convenience wrappers `solve_nnqp` /
   `solve_nnqp_eq` over `ActiveSetSolver`, plus `solve_nnqp_mprgp` over `MPRGP`;

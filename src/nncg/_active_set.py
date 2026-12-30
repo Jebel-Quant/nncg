@@ -4,7 +4,7 @@ The pure working-set algebra the outer loop is built from, factored out of the
 :class:`~nncg.solver.ActiveSetSolver` orchestration: seeding the free set from a
 cold or warm start (:func:`_init_active_set`), splitting the KKT violators into
 primal and dual sets (:func:`_violators`), applying one guarded working-set pivot
-(:func:`_pivot`), and the per-outer-step scaffolding (:func:`_init_run_state`,
+(:func:`pivot`), and the per-outer-step scaffolding (:func:`_init_run_state`,
 :func:`_solve_free_set`). None of it knows about preconditioning or the inner
 solver — it operates on boolean free masks and index arrays alone.
 """
@@ -30,7 +30,7 @@ Admissible = Callable[[NDArray[np.bool_]], bool]
 
 
 class _DriveOutcome(NamedTuple):
-    """Raw outcome of :func:`_drive`, field for field what :class:`nncg.solver.Result` carries.
+    """Raw outcome of :func:`drive`, field for field what :class:`nncg.solver.Result` carries.
 
     Named rather than positional so the caller cannot silently swap the three
     adjacent ``int`` counters. Kept here, not in :mod:`nncg.solver`, so this
@@ -144,7 +144,7 @@ def _swap_pivot(
     return False
 
 
-def _pivot(
+def pivot(
     free: NDArray[np.bool_],
     prim: NDArray[np.int_],
     dual: NDArray[np.int_],
@@ -256,7 +256,7 @@ def _solve_free_set(
     return x, lam, k_step
 
 
-def _drive(
+def drive(
     tol: float,
     p_max: int,
     track: bool,
@@ -271,7 +271,7 @@ def _drive(
 
     Owns everything the termination proof depends on: the primal and dual
     violator tests (:func:`_violators`), the batch exchange with its patience
-    counter and the least-index Bland fallback (:func:`_pivot`). What is solved
+    counter and the least-index Bland fallback (:func:`pivot`). What is solved
     on each free set enters through ``sub_solve``, with ``reduced_gradient``
     supplying the matching dual test quantity; the thresholds come straight from
     :class:`nncg.solver.ActiveSetConfig`. Returns a :class:`_DriveOutcome` so this
@@ -287,7 +287,7 @@ def _drive(
             subproblem on the free set ``idx``.
         reduced_gradient: Callback ``(x, lam) -> s`` for the dual violator test.
         warm: Optional ``(free_mask, x_prev)`` pair from a previous solve.
-        admissible: Optional guard on the free mask, passed to :func:`_pivot`
+        admissible: Optional guard on the free mask, passed to :func:`pivot`
             (the equality loop's rank safeguard). When it rejects every
             candidate pivot and swap the loop stops with ``converged=False``.
 
@@ -326,7 +326,7 @@ def _drive(
         prim, dual, viol = _violators(free, x, s, tol)
         if viol.size == 0:
             break  # violator tests pass; the caller checks the natural residual
-        n_bar, patience, fired, stuck = _pivot(free, prim, dual, viol, n_bar, patience, p_max, admissible, s)
+        n_bar, patience, fired, stuck = pivot(free, prim, dual, viol, n_bar, patience, p_max, admissible, s)
         fallback += fired
         if stuck:
             converged = False  # the rank guard rejected every pivot

@@ -30,9 +30,9 @@ import numpy as np
 from cvx.linalg import Matrix, SymmetricOperator, Vector
 from numpy.typing import NDArray
 
-from ._active_set import Admissible, ReducedGradient, SubSolve, _drive
-from ._equality import _eq_feasible, _full_row_rank, _independent_rows, _require_eq_shapes, _saddle_solve
-from .certificate import _require_operator
+from ._active_set import Admissible, ReducedGradient, SubSolve, drive
+from ._equality import eq_feasible, has_full_row_rank, independent_rows, require_eq_shapes, saddle_solve
+from ._operator import require_operator
 
 
 class InnerSolver(Protocol):
@@ -237,7 +237,7 @@ class ActiveSetSolver:
                 (:class:`nncg.inner.Jacobi`) meets a backend without ``diag``
                 (propagated from ``cvx.linalg``).
         """
-        _require_operator(a, b)
+        require_operator(a, b)
 
         def sub_solve(idx: NDArray[np.int_], x0: Vector | None) -> tuple[Vector, Vector | None, int]:
             """Solve the reduced system ``A_F x_F = b_F`` with the chosen inner solver."""
@@ -316,13 +316,13 @@ class ActiveSetSolver:
                 (:class:`nncg.inner.Jacobi`) meets a backend without ``diag``
                 (propagated from ``cvx.linalg``).
         """
-        _require_operator(a, b)
-        _require_eq_shapes(b_eq, c_eq, len(b))
-        b_red, c_red, u_r = _independent_rows(b_eq, c_eq)
+        require_operator(a, b)
+        require_eq_shapes(b_eq, c_eq, len(b))
+        b_red, c_red, u_r = independent_rows(b_eq, c_eq)
 
         def sub_solve(idx: NDArray[np.int_], x0: Vector | None) -> tuple[Vector, Vector | None, int]:
             """Solve the saddle system on the free set via the p-by-p Schur complement."""
-            return _saddle_solve(self.inner, a, b, b_red, c_red, idx, x0)
+            return saddle_solve(self.inner, a, b, b_red, c_red, idx, x0)
 
         def reduced_gradient(x: Vector, lam: Vector | None) -> Vector:
             """Return the constrained reduced gradient ``s = A x - b - B^T lam``."""
@@ -333,12 +333,12 @@ class ActiveSetSolver:
 
         def full_row_rank(free: NDArray[np.bool_]) -> bool:
             """Return whether ``B_F`` keeps full row rank ``p`` on the free mask."""
-            return _full_row_rank(b_red[:, free], p)
+            return has_full_row_rank(b_red[:, free], p)
 
         result = self._run(len(b), sub_solve, reduced_gradient, warm, _scale(b), full_row_rank)
         if u_r is not None and result.lam is not None:
             result = replace(result, lam=u_r @ result.lam)
-        if result.converged and not _eq_feasible(b_eq, c_eq, result.x, self.config.tol):
+        if result.converged and not eq_feasible(b_eq, c_eq, result.x, self.config.tol):
             return replace(result, converged=False)
         return result
 
@@ -382,7 +382,7 @@ class ActiveSetSolver:
             A :class:`Result`; ``lam`` is whatever the last subproblem returned.
         """
         cfg = self.config
-        out = _drive(cfg.tol, cfg.p_max, cfg.track, cfg.max_outer, n, sub_solve, reduced_gradient, warm, admissible)
+        out = drive(cfg.tol, cfg.p_max, cfg.track, cfg.max_outer, n, sub_solve, reduced_gradient, warm, admissible)
         return Result(
             x=out.x,
             outer=out.outer,

@@ -3,10 +3,10 @@
 Every builder here has the same shape — ``(op, idx, ...) -> callable`` — turning
 a :class:`cvx.linalg.SymmetricOperator` and a free set ``F`` into something the
 matrix-free CG in :mod:`nncg.krylov` can call on the block ``A[F, F]``:
-:func:`_free_matvec` yields the block action ``v -> A[F, F] v``, and
-:func:`_jacobi` / :func:`_nystrom` yield the diagonal / randomized-Nyström
+:func:`free_matvec` yields the block action ``v -> A[F, F] v``, and
+:func:`jacobi_preconditioner` / :func:`nystrom_preconditioner` yield the diagonal / randomized-Nyström
 preconditioners ``r -> M^{-1} r``. The reduced matrix is never materialised.
-:func:`_global_nystrom_sketch` / :func:`_masked_nystrom` are the same Nyström
+:func:`global_nystrom_sketch` / :func:`masked_nystrom` are the same Nyström
 idea sketched once on the *full* operator and reused across free blocks by
 masking rows, rather than resketched per block (see :class:`nncg.inner.GlobalNystrom`).
 The inner-solver classes that select among these live in :mod:`nncg.inner`.
@@ -58,7 +58,7 @@ class NystromConfig:
 _DEFAULT_NYSTROM = NystromConfig()
 
 
-def _free_matvec(op: SymmetricOperator, idx: NDArray[np.int_]) -> MatVec:
+def free_matvec(op: SymmetricOperator, idx: NDArray[np.int_]) -> MatVec:
     """Return the free-block action ``v -> A[F, F] v`` of the operator.
 
     The free-set restriction is hoisted out of the inner loop: the pre-sliced
@@ -77,7 +77,7 @@ def _free_matvec(op: SymmetricOperator, idx: NDArray[np.int_]) -> MatVec:
     return cast(MatVec, op.restricted(idx).matvec)
 
 
-def _jacobi(op: SymmetricOperator, idx: NDArray[np.int_] | None = None) -> Preconditioner:
+def jacobi_preconditioner(op: SymmetricOperator, idx: NDArray[np.int_] | None = None) -> Preconditioner:
     """Return the Jacobi preconditioner ``r -> (1 / diag(A))[F] * r``.
 
     With ``idx`` given it is sliced to the free block ``A[F, F]``; ``idx=None``
@@ -200,7 +200,7 @@ def _nystrom_shift(shift: float | None, lam: NDArray[np.float64], lam_full: NDAr
     return mu
 
 
-def _nystrom(
+def nystrom_preconditioner(
     op: SymmetricOperator, idx: NDArray[np.int_] | None = None, config: NystromConfig = _DEFAULT_NYSTROM
 ) -> Preconditioner:
     """Return a randomized Nyström preconditioner for ``A`` (or its free block ``A[F, F]``).
@@ -234,7 +234,7 @@ def _nystrom(
     if idx is None:
         matvec, n = op.matvec, op.n
     else:
-        matvec, n = _free_matvec(op, idx), int(idx.size)
+        matvec, n = free_matvec(op, idx), int(idx.size)
     rank = min(rank, n)
     sketch = min(rank + max(oversample, 0), n)
 
@@ -260,7 +260,7 @@ class GlobalNystromSketch:
     """A rank-``rank`` randomized Nyström sketch of the *full* operator ``A``.
 
     Reusable across every free block the active-set loop visits — see
-    :func:`_masked_nystrom`.
+    :func:`masked_nystrom`.
 
     Attributes:
         u: The ``n x rank`` orthonormal sketch basis (of the full operator).
@@ -273,12 +273,12 @@ class GlobalNystromSketch:
     mu: float
 
 
-def _global_nystrom_sketch(op: SymmetricOperator, config: NystromConfig = _DEFAULT_NYSTROM) -> GlobalNystromSketch:
+def global_nystrom_sketch(op: SymmetricOperator, config: NystromConfig = _DEFAULT_NYSTROM) -> GlobalNystromSketch:
     """Sketch the full operator ``A`` once: ``A ~ U diag(lam) U^T + mu (I - U U^T)``.
 
-    Identical randomized-Nyström machinery to :func:`_nystrom`, but run on the
+    Identical randomized-Nyström machinery to :func:`nystrom_preconditioner`, but run on the
     whole operator (``idx=None``) rather than a free block, so the result can be
-    masked down to any free block's rows via :func:`_masked_nystrom` without
+    masked down to any free block's rows via :func:`masked_nystrom` without
     resketching.
 
     Args:
@@ -306,7 +306,7 @@ def _global_nystrom_sketch(op: SymmetricOperator, config: NystromConfig = _DEFAU
     return GlobalNystromSketch(u=u, lam=lam, mu=mu)
 
 
-def _masked_nystrom(sketch: GlobalNystromSketch, idx: NDArray[np.int_]) -> Preconditioner:
+def masked_nystrom(sketch: GlobalNystromSketch, idx: NDArray[np.int_]) -> Preconditioner:
     """Return the Woodbury preconditioner for the free block ``A[F, F]``, from a global sketch.
 
     Restricting a rank-``rank`` factorization to a principal submatrix is exact:
@@ -314,7 +314,7 @@ def _masked_nystrom(sketch: GlobalNystromSketch, idx: NDArray[np.int_]) -> Preco
     U_F U_F^T) = mu I_F + U_F diag(lam - mu) U_F^T`` where ``U_F = U[F, :]`` — no
     extra approximation beyond the global sketch's own error, and no matrix-free
     products against the operator are needed here at all. ``U_F`` is not
-    orthonormal after masking though, so unlike :func:`_nystrom`'s specialised
+    orthonormal after masking though, so unlike :func:`nystrom_preconditioner`'s specialised
     identity-plus-projection inverse, ``M^{-1}`` is applied via the *general*
     Sherman-Morrison-Woodbury identity ``(mu I + U_F C U_F^T)^{-1} = I/mu - U_F
     (C^{-1} + U_F^T U_F / mu)^{-1} U_F^T / mu^2`` in ``O(|F| rank + rank^3)`` to
@@ -322,7 +322,7 @@ def _masked_nystrom(sketch: GlobalNystromSketch, idx: NDArray[np.int_]) -> Preco
     built once per free block, not once per CG iteration.
 
     Args:
-        sketch: The global sketch of ``A`` from :func:`_global_nystrom_sketch`.
+        sketch: The global sketch of ``A`` from :func:`global_nystrom_sketch`.
         idx: Integer positions of the free set ``F``.
 
     Returns:

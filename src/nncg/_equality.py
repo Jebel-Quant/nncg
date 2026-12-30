@@ -7,8 +7,8 @@ complement ``S = B_F A_F^{-1} B_F^T``: the ``p + 1`` right-hand sides share the
 operator ``A_F`` and are each one inner solve, then ``S lambda = c - B_F v0``
 fixes the multipliers in closed form.
 
-Also home to the equality-specific input check (:func:`_require_eq_shapes`) and
-the feasibility certificate (:func:`_eq_feasible`) that ``solve_eq`` adds on top
+Also home to the equality-specific input check (:func:`require_eq_shapes`) and
+the feasibility certificate (:func:`eq_feasible`) that ``solve_eq`` adds on top
 of the KKT exit: a rank-deficient, inconsistent ``B`` can pass the KKT test
 while ``B x != c``, and must not be reported as converged.
 """
@@ -25,7 +25,7 @@ if TYPE_CHECKING:
     from .solver import InnerSolver
 
 
-def _saddle_solve(
+def saddle_solve(
     inner: InnerSolver,
     a: SymmetricOperator,
     b: Vector,
@@ -72,13 +72,13 @@ def _saddle_solve(
         lam = cholesky_solve(schur, rhs)
     except np.linalg.LinAlgError:
         # Rank-deficient B_F: take the least-squares multipliers and leave the
-        # verdict on B x = c to _eq_feasible rather than crashing the solve.
+        # verdict on B x = c to eq_feasible rather than crashing the solve.
         lam = np.asarray(np.linalg.lstsq(schur, rhs, rcond=None)[0], dtype=np.float64)
     xf = v0 + v1 @ lam  # x_F = A_F^{-1}(b_F + B_F^T lambda)
     return xf, lam, k0 + k_cols
 
 
-def _require_eq_shapes(b_eq: Matrix, c_eq: Vector, n: int) -> None:
+def require_eq_shapes(b_eq: Matrix, c_eq: Vector, n: int) -> None:
     """Validate that ``B`` has shape ``(p, n)`` and ``c`` has shape ``(p,)``.
 
     Args:
@@ -99,7 +99,7 @@ def _require_eq_shapes(b_eq: Matrix, c_eq: Vector, n: int) -> None:
         raise ValueError(msg)
 
 
-def _full_row_rank(b_f: Matrix, p: int) -> bool:
+def has_full_row_rank(b_f: Matrix, p: int) -> bool:
     """Return whether the restricted equality matrix ``B_F`` has full row rank ``p``.
 
     The rank safeguard of the equality-augmented loop: the Schur complement
@@ -119,7 +119,7 @@ def _full_row_rank(b_f: Matrix, p: int) -> bool:
     return int(np.linalg.matrix_rank(b_f)) == p
 
 
-def _independent_rows(b_eq: Matrix, c_eq: Vector) -> tuple[Matrix, Vector, Matrix | None]:
+def independent_rows(b_eq: Matrix, c_eq: Vector) -> tuple[Matrix, Vector, Matrix | None]:
     """Replace a rank-deficient ``B x = c`` by an equivalent system of full row rank.
 
     With ``B = U S V^T`` and ``r = rank(B) < p``, the ``r`` rows ``U_r^T B`` span
@@ -139,14 +139,14 @@ def _independent_rows(b_eq: Matrix, c_eq: Vector) -> tuple[Matrix, Vector, Matri
         ``B`` already has full row rank.
     """
     p = b_eq.shape[0]
-    if _full_row_rank(b_eq, p):
+    if has_full_row_rank(b_eq, p):
         return b_eq, c_eq, None
     u = np.linalg.svd(b_eq, full_matrices=False)[0]
     u_r = u[:, : int(np.linalg.matrix_rank(b_eq))]
     return u_r.T @ b_eq, u_r.T @ c_eq, u_r
 
 
-def _eq_feasible(b_eq: Matrix, c_eq: Vector, x: Vector, tol: float) -> bool:
+def eq_feasible(b_eq: Matrix, c_eq: Vector, x: Vector, tol: float) -> bool:
     """Return whether ``x`` satisfies ``B x = c`` to the relative tolerance ``tol``.
 
     With ``B_F`` of full row rank the Schur-complement solve makes ``B x = c``

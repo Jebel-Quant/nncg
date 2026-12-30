@@ -62,11 +62,11 @@ from .krylov import KrylovConfig, Preconditioner, pcg
 from .preconditioners import (
     GlobalNystromSketch,
     NystromConfig,
-    _free_matvec,
-    _global_nystrom_sketch,
-    _jacobi,
-    _masked_nystrom,
-    _nystrom,
+    free_matvec,
+    global_nystrom_sketch,
+    jacobi_preconditioner,
+    masked_nystrom,
+    nystrom_preconditioner,
 )
 
 __all__ = ["CG", "Exact", "GlobalNystrom", "Jacobi", "Nystrom", "NystromConfig"]
@@ -88,7 +88,7 @@ def _pcg_block(
     precond: Preconditioner | None,
 ) -> tuple[Vector, int]:
     """Solve the free block ``A[F, F] y = rhs`` by (preconditioned) CG, warm-started at ``x0``."""
-    return pcg(_free_matvec(op, idx), rhs, replace(krylov, precond=precond, x0=x0))
+    return pcg(free_matvec(op, idx), rhs, replace(krylov, precond=precond, x0=x0))
 
 
 def _same_free_block(
@@ -185,7 +185,7 @@ class Jacobi:
 
     def solve(self, op: SymmetricOperator, idx: NDArray[np.int_], rhs: Vector, x0: Vector | None) -> tuple[Vector, int]:
         """Solve the free block ``A[F, F] y = rhs`` by Jacobi-preconditioned CG."""
-        return _pcg_block(op, idx, rhs, x0, self.krylov, _jacobi(op, idx))
+        return _pcg_block(op, idx, rhs, x0, self.krylov, jacobi_preconditioner(op, idx))
 
 
 @dataclass(frozen=True)
@@ -203,7 +203,7 @@ class Nystrom:
 
     def solve(self, op: SymmetricOperator, idx: NDArray[np.int_], rhs: Vector, x0: Vector | None) -> tuple[Vector, int]:
         """Solve the free block ``A[F, F] y = rhs`` by Nyström-preconditioned CG (plain CG on an empty block)."""
-        precond = _nystrom(op, idx, self.nystrom) if idx.size else None
+        precond = nystrom_preconditioner(op, idx, self.nystrom) if idx.size else None
         return _pcg_block(op, idx, rhs, x0, self.krylov, precond)
 
 
@@ -220,7 +220,7 @@ class GlobalNystrom:
     so masking rows of the one global basis gives a valid free-block
     preconditioner with no further matrix-free products against ``A`` — only a
     small ``rank x rank`` factorization per free block (see
-    :func:`nncg.preconditioners._masked_nystrom`). This amortises well when the
+    :func:`nncg.preconditioners.masked_nystrom`). This amortises well when the
     same operator is solved repeatedly (a parameter sweep, successive warm
     starts) or the active-set loop takes many outer steps; the trade is a
     preconditioner not adapted to each free block's own local spectrum, so it
@@ -247,12 +247,12 @@ class GlobalNystrom:
         """Return the memoised global sketch of ``op``, (re)building it on a new operator."""
         sketch = self._sketch
         if self._checked_op is not op or sketch is None:
-            sketch = _global_nystrom_sketch(op, self.nystrom)
+            sketch = global_nystrom_sketch(op, self.nystrom)
             object.__setattr__(self, "_sketch", sketch)
             object.__setattr__(self, "_checked_op", op)
         return sketch
 
     def solve(self, op: SymmetricOperator, idx: NDArray[np.int_], rhs: Vector, x0: Vector | None) -> tuple[Vector, int]:
         """Solve the free block ``A[F, F] y = rhs`` by CG preconditioned from the masked global sketch."""
-        precond = _masked_nystrom(self._ensure_sketch(op), idx) if idx.size else None
+        precond = masked_nystrom(self._ensure_sketch(op), idx) if idx.size else None
         return _pcg_block(op, idx, rhs, x0, self.krylov, precond)

@@ -27,11 +27,11 @@ from nncg import (
     solve_nnqp,
     solve_nnqp_mprgp,
 )
-from nncg.mprgp import (
-    _chopped_gradient,
-    _free_gradient,
-    _max_feasible_step,
-    _reduced_free_gradient,
+from nncg._gradients import (
+    chopped_gradient,
+    free_gradient,
+    max_feasible_step,
+    reduced_free_gradient,
 )
 from tests.problems import make_adversarial, make_problem
 
@@ -39,7 +39,7 @@ from tests.problems import make_adversarial, make_problem
 def _projected_gradient_norm(op: DenseOperator, b: np.ndarray, x: np.ndarray) -> float:
     """Norm of the projected gradient ``phi(x) + beta(x)`` — MPRGP's stopping quantity."""
     g = op.matvec(x) - b
-    return float(np.linalg.norm(_free_gradient(x, g) + _chopped_gradient(x, g)))
+    return float(np.linalg.norm(free_gradient(x, g) + chopped_gradient(x, g)))
 
 
 # --------------------------------------------------------------------------
@@ -279,18 +279,18 @@ def test_gradient_primitives_partition_the_gradient() -> None:
     """
     x = np.array([0.0, 2.0, 0.0, 1.0])
     g = np.array([-3.0, 5.0, 4.0, -1.0])
-    phi = _free_gradient(x, g)
-    beta = _chopped_gradient(x, g)
+    phi = free_gradient(x, g)
+    beta = chopped_gradient(x, g)
     assert np.array_equal(phi, [0.0, 5.0, 0.0, -1.0])  # free set only
     assert np.array_equal(beta, [-3.0, 0.0, 0.0, 0.0])  # active set, negative part only
     # reduced free gradient caps a downhill free component by the distance to the bound
     alpha_bar = 4.0
-    phi_tilde = _reduced_free_gradient(x, g, alpha_bar)
+    phi_tilde = reduced_free_gradient(x, g, alpha_bar)
     assert np.array_equal(phi_tilde, [0.0, min(5.0, 2.0 / 4.0), 0.0, -1.0])
 
 
 def test_max_feasible_step() -> None:
     """The feasible step is ``min_{p_i > 0} x_i / p_i``, unbounded when no component decreases."""
     x = np.array([2.0, 1.0, 3.0])
-    assert _max_feasible_step(x, np.array([1.0, 4.0, 0.0])) == pytest.approx(min(2.0 / 1.0, 1.0 / 4.0))
-    assert _max_feasible_step(x, np.array([-1.0, 0.0, -2.0])) == np.inf
+    assert max_feasible_step(x, np.array([1.0, 4.0, 0.0])) == pytest.approx(min(2.0 / 1.0, 1.0 / 4.0))
+    assert max_feasible_step(x, np.array([-1.0, 0.0, -2.0])) == np.inf
