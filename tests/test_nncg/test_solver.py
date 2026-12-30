@@ -23,7 +23,7 @@ from nncg import (
     NystromConfig,
     kkt_violation,
 )
-from nncg._active_set import _drive, _pivot
+from nncg._active_set import drive, pivot
 from nncg.krylov import KrylovConfig
 from tests.problems import (
     make_adversarial,
@@ -36,7 +36,7 @@ from tests.problems import (
 )
 
 
-class _NoDiagOperator(SymmetricOperator):
+class NoDiagOperator(SymmetricOperator):
     """Dense-backed operator that keeps the base class's diag (which raises)."""
 
     def __init__(self, a: np.ndarray) -> None:
@@ -342,7 +342,7 @@ def test_pcg_without_diag_raises() -> None:
     """A backend without a cheap diagonal refuses Jacobi PCG."""
     a, b, _, _ = make_problem(30, 1e2, seed=0)
     with pytest.raises(NotImplementedError, match="diagonal"):
-        ActiveSetSolver(inner=Jacobi()).solve(_NoDiagOperator(a), b)
+        ActiveSetSolver(inner=Jacobi()).solve(NoDiagOperator(a), b)
 
 
 def test_exact_inner_guards_singular_free_block() -> None:
@@ -956,7 +956,7 @@ def test_swap_pivot_when_every_single_toggle_is_rejected() -> None:
         (lambda f: f.sum() >= 2 and not f[3], [False, True, True, False]),
     ):
         free = np.array([True, True, False, False])
-        _, _, fired, stuck = _pivot(free, one, one[:0], one, 1, 0, 0, admissible, s)
+        _, _, fired, stuck = pivot(free, one, one[:0], one, 1, 0, 0, admissible, s)
         assert not stuck
         assert fired == 1
         assert free.tolist() == expected
@@ -966,7 +966,7 @@ def test_swap_pivot_without_admissible_partner_is_stuck() -> None:
     """When no bound index restores the guard, the pivot reports stuck and leaves ``free`` alone."""
     free = np.array([True, True, False, False])
     one = np.array([0])
-    _, _, fired, stuck = _pivot(free, one, one[:0], one, 1, 0, 0, lambda f: bool(f[0] and f[1]), np.zeros(4))
+    _, _, fired, stuck = pivot(free, one, one[:0], one, 1, 0, 0, lambda f: bool(f[0] and f[1]), np.zeros(4))
     assert stuck
     assert fired == 0
     assert free.tolist() == [True, True, False, False]
@@ -986,7 +986,7 @@ def test_repeated_state_stops_the_loop_without_a_cap() -> None:
     def reduced_gradient(x: np.ndarray, lam: np.ndarray | None) -> np.ndarray:
         return -np.ones(x.size)
 
-    out = _drive(1e-9, 0, True, None, 2, sub_solve, reduced_gradient, None)
+    out = drive(1e-9, 0, True, None, 2, sub_solve, reduced_gradient, None)
     assert not out.converged
     assert out.traj == [(0, 1), (), (0,)]
 

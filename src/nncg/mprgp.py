@@ -44,7 +44,8 @@ import numpy as np
 from cvx.linalg import SymmetricOperator, Vector, power_iteration
 from numpy.typing import NDArray
 
-from .certificate import _require_operator
+from ._gradients import chopped_gradient, free_gradient, max_feasible_step, reduced_free_gradient
+from ._operator import require_operator
 
 MatVec = Callable[[Vector], Vector]
 """The action ``v -> A v`` of the SPD operator — MPRGP's only access to ``A``."""
@@ -55,50 +56,6 @@ Iterate = tuple[Vector, Vector, Vector]
 Every move consumes one state and returns the next, so the loop in :func:`_mprgp`
 carries no other mutable numerics — only the counters the result reports.
 """
-
-
-def _free_gradient(x: Vector, g: Vector) -> Vector:
-    """Free gradient ``phi``: the gradient on the free set, zero on the active set.
-
-    ``phi_i = g_i`` where ``x_i > 0`` (free) and ``0`` where ``x_i = 0`` (active).
-    It drives the conjugate-gradient and expansion steps, which move only the
-    free variables.
-    """
-    return np.where(x > 0.0, g, 0.0)
-
-
-def _chopped_gradient(x: Vector, g: Vector) -> Vector:
-    """Chopped gradient ``beta``: the releasing part of the gradient on the active set.
-
-    ``beta_i = min(g_i, 0)`` where ``x_i = 0`` (active) and ``0`` where
-    ``x_i > 0`` (free). A negative gradient at a bound means the objective still
-    decreases along the feasible ``+e_i`` direction, so the proportioning step
-    follows ``beta`` to release such constraints.
-    """
-    return np.where(x > 0.0, 0.0, np.minimum(g, 0.0))
-
-
-def _reduced_free_gradient(x: Vector, g: Vector, alpha_bar: float) -> Vector:
-    """Reduced free gradient ``phi~``: the free gradient capped by the feasible step.
-
-    ``phi~_i = min(g_i, x_i / alpha_bar)`` on the free set and ``0`` on the active
-    set. It measures the decrease a single ``alpha_bar`` projected-gradient step
-    can realise on each free variable (a downhill move is limited by the distance
-    ``x_i`` to the bound), and enters only the proportioning test.
-    """
-    return np.where(x > 0.0, np.minimum(g, x / alpha_bar), 0.0)
-
-
-def _max_feasible_step(x: Vector, p: Vector) -> float:
-    """Largest ``alpha`` with ``x - alpha p >= 0``: ``min_{p_i > 0} x_i / p_i``.
-
-    Only components that decrease (``p_i > 0``) can reach the bound; when none do,
-    the whole ray is feasible and the step is unbounded (``+inf``).
-    """
-    decreasing = p > 0.0
-    if not decreasing.any():
-        return np.inf
-    return float(np.min(x[decreasing] / p[decreasing]))
 
 
 def _initial_iterate(matvec: MatVec, b: Vector, x0: Vector | None) -> Iterate:
@@ -115,7 +72,7 @@ def _initial_iterate(matvec: MatVec, b: Vector, x0: Vector | None) -> Iterate:
     """
     x = np.zeros_like(b) if x0 is None else np.maximum(np.asarray(x0, dtype=np.float64), 0.0)
     g = matvec(x) - b
-    return x, g, _free_gradient(x, g)
+    return x, g, free_gradient(x, g)
 
 
 def _stopping_threshold(b: Vector, tol: float) -> float:
@@ -137,7 +94,7 @@ def _cg_step(x: Vector, g: Vector, p: Vector, ap: Vector, p_ap: float, alpha: fl
     """
     x = x - alpha * p
     g = g - alpha * ap
-    phi = _free_gradient(x, g)
+    phi = free_gradient(x, g)
     beta_gs = float(phi @ ap) / p_ap
     return x, g, phi - beta_gs * p
 
@@ -163,10 +120,10 @@ def _expansion_step(
     """
     x_half = x - alpha_f * p
     g = g - alpha_f * ap
-    phi_half = _free_gradient(x_half, g)
+    phi_half = free_gradient(x_half, g)
     x = np.maximum(x_half - alpha_bar * phi_half, 0.0)
     g = matvec(x) - b
-    return x, g, _free_gradient(x, g)
+    return x, g, free_gradient(x, g)
 
 
 def _proportioning_step(matvec: MatVec, x: Vector, g: Vector, beta: Vector) -> Iterate:
@@ -182,7 +139,7 @@ def _proportioning_step(matvec: MatVec, x: Vector, g: Vector, beta: Vector) -> I
     alpha = float(g @ beta) / float(beta @ ad)
     x = x - alpha * beta
     g = g - alpha * ad
-    return x, g, _free_gradient(x, g)
+    return x, g, free_gradient(x, g)
 
 
 def _proportional_step(matvec: MatVec, b: Vector, iterate: Iterate, alpha_bar: float) -> tuple[Iterate, int, str]:
@@ -208,7 +165,7 @@ def _proportional_step(matvec: MatVec, b: Vector, iterate: Iterate, alpha_bar: f
     ap = matvec(p)
     p_ap = float(p @ ap)
     alpha_cg = float(g @ p) / p_ap
-    alpha_f = _max_feasible_step(x, p)
+    alpha_f = max_feasible_step(x, p)
     if alpha_cg <= alpha_f:
         return _cg_step(x, g, p, ap, p_ap, alpha_cg), 1, "cg"
     return _expansion_step(matvec, b, x, g, p, ap, alpha_f, alpha_bar), 2, "expansion"
@@ -390,7 +347,7 @@ class MPRGP:
             ValueError: When the operator dimension does not match ``len(b)``, or
                 when ``config.alpha_bar`` is set but not strictly positive.
         """
-        _require_operator(a, b)
+        require_operator(a, b)
         cfg = self.config
         alpha_bar = _resolve_alpha_bar(a, cfg.alpha_bar, cfg.seed)
         return _mprgp(a.matvec, b, x0, alpha_bar, cfg.gamma, cfg.tol, cfg.max_iter)
@@ -435,14 +392,14 @@ def _mprgp(
     converged = False
 
     while iterations < max_iter:
-        phi = _free_gradient(x, g)
-        beta = _chopped_gradient(x, g)
+        phi = free_gradient(x, g)
+        beta = chopped_gradient(x, g)
         if float(np.linalg.norm(phi + beta)) <= stop:
             converged = True
             break
         iterations += 1
 
-        phi_tilde = _reduced_free_gradient(x, g, alpha_bar)
+        phi_tilde = reduced_free_gradient(x, g, alpha_bar)
         if float(beta @ beta) <= gamma * gamma * float(phi_tilde @ phi):
             # Proportional iterate: minimise within the face, or expand it.
             (x, g, p), used, move = _proportional_step(matvec, b, (x, g, p), alpha_bar)
